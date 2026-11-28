@@ -12,7 +12,7 @@ from src.rules import RULES, run_rules
 from src import storage
 
 TIMEZONE = ZoneInfo("America/New_York")
-COLOR_AIRBORNE = "#1f77b4"
+COLOR_AIRBORNE = "#30b41f"
 COLOR_GROUND = "#868e96"
 COLOR_ALERT = "#e03131"
 
