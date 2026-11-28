@@ -4,12 +4,14 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 import streamlit as st
 import logging
+import pydeck as pdk
 
 from src.api import OpenSkyError
 from src.config import AIRPORTS, REFRESH_SECONDS
 from src.pipeline import get_aircraft
 from src.rules import RULES, run_rules
 from src import storage
+from src.icons import ICON_AIRBORNE, ICON_ALERT, ICON_GROUND
 
 TIMEZONE = ZoneInfo("America/New_York")
 COLOR_AIRBORNE = "#30b41f"
@@ -34,7 +36,7 @@ def load_data():
     return df, alerts, datetime.now(TIMEZONE)
 
 def safe_name(row):
-    name = row["Callsign"] if pd.notna(row["Callsign"]) else row["ICAO24"]
+    name = row["callsign"] if pd.notna(row["callsign"]) else row["icao24"]
     return "".join(ch for ch in str(name) if ch.isalnum())
 
 
@@ -104,12 +106,82 @@ with tab_map:
     if view.empty:
         st.info("No aircraft match the current filters.")
     else:
-        map_df = view[["latitude", "longitude", "icao24", "on_ground"]].copy()
-        map_df["color"] = COLOR_AIRBORNE
-        map_df.loc[map_df["on_ground"], "color"] = COLOR_GROUND
-        map_df.loc[map_df["icao24"].isin(alerts_view["icao24"]), "color"] = COLOR_ALERT
-        st.map(map_df, latitude="latitude", longitude="longitude", color="color", size=300)
-        st.caption("Green: airborne. Gray: on the ground. Red: flagged by a rule.")
+        # Build one small table just for the map: position, heading, and
+        # which icon each aircraft should use.
+        map_df = view[["icao24", "callsign", "latitude", "longitude", "on_ground", "true_track"]].copy()
+
+        # No heading data (true_track is None) -> point the icon north rather
+        # than crash or draw nothing.
+        map_df["true_track"] = map_df["true_track"].fillna(0) % 360
+
+        alert_icaos = set(alerts_view["icao24"])
+
+        def pick_icon(row):
+            if row["icao24"] in alert_icaos:
+                return ICON_ALERT
+            return ICON_GROUND if row["on_ground"] else ICON_AIRBORNE
+
+        # IconLayer expects one icon spec per row in a single column.
+        # anchorY is half the icon's height, so it's centered on the aircraft's
+        # actual position rather than hanging below it.
+        map_df["icon_data"] = map_df.apply(
+    lambda r: {
+        "url": pick_icon(r),
+        "width": 64,
+        "height": 64,
+        "anchorY": 32,
+        "id": "alert" if r["icao24"] in alert_icaos else ("ground" if r["on_ground"] else "air"),
+    },
+    axis=1,
+        )
+
+        layer = pdk.Layer(
+    "IconLayer",
+    data=map_df,
+    get_icon="icon_data",
+    get_position=["longitude", "latitude"],
+    get_angle="true_track",
+    get_size=20,
+    size_units="pixels",
+    size_scale=1,
+    size_min_pixels=14,
+    size_max_pixels=26,
+    pickable=True,
+    id="aircraft",
+    )
+
+        view_state = pdk.ViewState(
+            latitude=map_df["latitude"].mean(),
+            longitude=map_df["longitude"].mean(),
+            zoom=9,
+        )
+
+        event = st.pydeck_chart(
+            pdk.Deck(layers=[layer], initial_view_state=view_state, map_style="road"),
+            on_select="rerun",
+            selection_mode="single-object",
+            key="aircraft_map",
+        )
+
+        st.caption("Blue: airborne. Gray: on the ground. Red: flagged by a rule. Click a plane for details.")
+
+        # event.selection.indices is a dict keyed by layer id, e.g. {"aircraft": [3]}
+        clicked = event.selection.get("indices", {}).get("aircraft", [])
+        if clicked:
+            clicked_icao = map_df.iloc[clicked[0]]["icao24"]
+            detail = view[view["icao24"] == clicked_icao].iloc[0]
+            is_flagged = clicked_icao in alert_icaos
+
+            st.subheader(safe_name(detail))
+            cols = st.columns(4)
+            cols[0].metric("Airport", detail["airport"])
+            cols[1].metric("Altitude (ft)", "—" if pd.isna(detail["altitude_ft"]) else f"{detail['altitude_ft']:.0f}")
+            cols[2].metric("Speed (kts)", f"{detail['velocity_kts']:.0f}")
+            cols[3].metric("Squawk", detail["squawk"] if pd.notna(detail["squawk"]) else "—")
+            if is_flagged:
+                st.error("This aircraft is currently flagged. See the Alerts tab for details.")
+        else:
+            st.caption("No aircraft selected.")
 
 with tab_aircraft:
     table = view[
