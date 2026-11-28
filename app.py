@@ -109,7 +109,7 @@ with tab_map:
         map_df.loc[map_df["on_ground"], "color"] = COLOR_GROUND
         map_df.loc[map_df["icao24"].isin(alerts_view["icao24"]), "color"] = COLOR_ALERT
         st.map(map_df, latitude="latitude", longitude="longitude", color="color", size=300)
-        st.caption("Blue: airborne. Gray: on the ground. Red: flagged by a rule.")
+        st.caption("Green: airborne. Gray: on the ground. Red: flagged by a rule.")
 
 with tab_aircraft:
     table = view[
